@@ -272,10 +272,10 @@ final class ScreenshotController {
 // MARK: - Overlay controller
 
 /// Shows the frozen-screen selection overlay used by both region and scrolling
-/// screenshots. The frontmost on-screen window is pre-selected (iShot-style);
-/// hovering highlights the window under the cursor, a click locks it, and a
-/// drag always starts a manual region. Crosshair guides while hovering;
-/// once a selection is locked a floating toolbar offers the iShot action set.
+/// screenshots. The frontmost app's window is suggested up front (iShot-style)
+/// without locking it, so hovering still moves the highlight to the window
+/// under the cursor; a click locks it, and a drag always starts a manual
+/// region. Crosshair guides while hovering; once a selection is locked a floating toolbar offers the iShot action set.
 @MainActor
 final class ScreenshotOverlayController {
     static let shared = ScreenshotOverlayController()
@@ -283,18 +283,21 @@ final class ScreenshotOverlayController {
     private var windows: [NSWindow] = []
     private var frozen: [ScreenshotCapture.FrozenDisplay] = []
     private var candidateWindows: [CGRect] = []
+    private var preferredWindow: CGRect?
     private var ocrTask: Task<Void, Never>?
     private weak var activeSelectionView: ShotOverlayView?
 
     func begin(frozen: [ScreenshotCapture.FrozenDisplay], scrolling: Bool) {
         clearOverlay()
         self.frozen = frozen
-        candidateWindows = Self.frontToBackWindowFrames()
+        let windowInfo = Self.frontToBackWindows()
+        candidateWindows = windowInfo.map(\.frame)
+        preferredWindow = Self.preferredWindow(in: windowInfo)
         for d in frozen {
             guard let screen = ScreenInfo.nsScreen(for: d.displayID) else { continue }
             let win = ShotOverlayWindow(screen: screen, frozen: d, scrolling: scrolling)
             win.overlayDelegate = self
-            win.shotView.setCandidateWindows(candidateWindows)
+            win.shotView.setCandidateWindows(candidateWindows, preferred: preferredWindow)
             win.shotView.onClaimAutoSelection = { [weak self] view in
                 self?.clearAutoSelections(except: view)
             }
@@ -315,7 +318,7 @@ final class ScreenshotOverlayController {
             win.makeKeyAndOrderFront(nil)
             windows.append(win)
         }
-        // Pre-select the frontmost window on whichever display contains it.
+        // Suggest the frontmost window on whichever display contains it.
         for case let win as ShotOverlayWindow in windows { win.shotView.offerFrontmostWindow() }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -353,26 +356,47 @@ final class ScreenshotOverlayController {
             .first(where: { $0.hasLockedSelection })?.copySelectionAndExit()
     }
 
+    struct CandidateWindow {
+        let frame: CGRect
+        let layer: Int
+        let pid: pid_t
+    }
+
     /// On-screen windows (front-to-back), converted to global Cocoa coordinates
     /// and excluding our own overlays and tiny utility panels. Includes normal
     /// windows (layer 0), floating panels (layer 3) and open dropdown menus
     /// (pop-up-menu level, 101) so a menu can be hover-framed like any window.
-    static func frontToBackWindowFrames() -> [CGRect] {
+    static func frontToBackWindows() -> [CandidateWindow] {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
-        var frames: [CGRect] = []
+        var windows: [CandidateWindow] = []
         for info in list {
             guard let layer = info[kCGWindowLayer as String] as? Int,
                   layer == 0 || layer == 3 || layer == 101,
-                  (info[kCGWindowOwnerPID as String] as? Int32) != ownPID,
+                  let pid = info[kCGWindowOwnerPID as String] as? Int32, pid != ownPID,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
                   let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                   let quartz = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
                   quartz.width >= 80, quartz.height >= 80 else { continue }
-            frames.append(ScreenshotCapture.cocoaRect(from: quartz))
+            windows.append(CandidateWindow(frame: ScreenshotCapture.cocoaRect(from: quartz),
+                                           layer: layer, pid: pid))
         }
-        return frames
+        return windows
+    }
+
+    /// The window to suggest when the overlay opens: the frontmost regular
+    /// window (layer 0) of the active app. Floating panels and open menus stay
+    /// hover candidates but are never suggested, since an always-on-top
+    /// utility panel would otherwise win over the window being worked in.
+    static func preferredWindow(in windows: [CandidateWindow]) -> CGRect? {
+        let regular = windows.filter { $0.layer == 0 }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        if let active = NSWorkspace.shared.frontmostApplication?.processIdentifier, active != ownPID,
+           let match = regular.first(where: { $0.pid == active }) {
+            return match.frame
+        }
+        return regular.first?.frame
     }
 
     fileprivate func finish(globalRect: CGRect, action: ShotAction) {
@@ -518,6 +542,7 @@ final class ShotOverlayView: NSView {
     private let scrollingMode: Bool
     private var backgroundImage: NSImage?
     private var candidateFrames: [CGRect] = []
+    private var preferredFrame: CGRect?
 
     private var startPoint: CGPoint?
     private var dragHit: ShotSelectionHit = .none
@@ -602,17 +627,22 @@ final class ShotOverlayView: NSView {
 
     // MARK: Window auto-matching
 
-    func setCandidateWindows(_ frames: [CGRect]) { candidateFrames = frames }
+    func setCandidateWindows(_ frames: [CGRect], preferred: CGRect?) {
+        candidateFrames = frames
+        preferredFrame = preferred
+    }
 
-    /// Pre-selects the frontmost window when its centre lands on this display.
-    /// Honours the "自动匹配最前窗口" setting.
+    /// Suggests the frontmost window when its centre lands on this display.
+    /// Honours the "自动匹配最前窗口" setting. The suggestion is unlocked, like
+    /// a hover highlight: moving the mouse over another window re-targets it,
+    /// a click (or Enter) takes it, and the toolbar appears once it's locked.
     func offerFrontmostWindow() {
         guard RecordingController.shared.autoSelectFrontWindow else { return }
-        guard let first = candidateFrames.first else { return }
+        guard let first = preferredFrame else { return }
         let local = CGPoint(x: first.midX - screenGlobalFrame.origin.x,
                             y: first.midY - screenGlobalFrame.origin.y)
         guard bounds.contains(local) else { return }
-        adoptAutoSelection(globalRect: first, lock: true)
+        adoptAutoSelection(globalRect: first, lock: false)
     }
 
     func adoptAutoSelection(globalRect: CGRect, lock: Bool) {
