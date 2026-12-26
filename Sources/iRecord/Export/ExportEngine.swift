@@ -12,6 +12,7 @@ struct ExportOptions {
     var format: OutputFormat             // .mp4 / .mov / .gif
     var codec: VideoCodec                // used for mp4/mov
     var sourceCropRect: CGRect? = nil    // oriented source pixels, top-left origin
+    var includesAudio = true             // false drops the sound (mp4/mov)
 }
 
 /// Re-encodes a recorded intermediate into the user's chosen output, applying
@@ -53,9 +54,23 @@ enum ExportEngine {
     private static func exportVideo(source: URL,
                                     options: ExportOptions,
                                     onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
-        let asset = AVURLAsset(url: source)
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+        let recording = AVURLAsset(url: source)
+        guard let recordedTrack = try await recording.loadTracks(withMediaType: .video).first else {
             throw ExportError.noVideoTrack
+        }
+        var asset: AVAsset = recording
+        var track: AVAssetTrack = recordedTrack
+        if !options.includesAudio {
+            // Export a copy that has only the picture.
+            let silent = AVMutableComposition()
+            guard let video = silent.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                throw ExportError.noVideoTrack
+            }
+            let range = try await recordedTrack.load(.timeRange)
+            try video.insertTimeRange(range, of: recordedTrack, at: range.start)
+            video.preferredTransform = try await recordedTrack.load(.preferredTransform)
+            asset = silent
+            track = video
         }
 
         let naturalSize = try await track.load(.naturalSize)
@@ -109,7 +124,10 @@ enum ExportEngine {
         session.outputFileType = (options.format == .mov) ? .mov : .mp4
         session.videoComposition = composition
         session.shouldOptimizeForNetworkUse = true
-        if let r = options.timeRange { session.timeRange = r }
+        if let r = options.timeRange {
+            // The picture can end a moment before the sound did.
+            session.timeRange = r.intersection(CMTimeRange(start: .zero, duration: assetDuration))
+        }
 
         // Poll the session's progress while it runs so the editor can drive a
         // determinate indicator. Cancelled when export() returns.

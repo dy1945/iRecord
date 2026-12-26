@@ -1396,6 +1396,8 @@ enum SelfTest {
         config.fps = 60
         config.codec = .h264
         config.outputFormat = .mov
+        config.captureSystemAudio = true
+        let muted = arguments.contains("mute")
 
         let src = FileManager.default.temporaryDirectory.appendingPathComponent("irecord-exporttest-src.mov")
         print("[exporttest] recording 2s intermediate…")
@@ -1412,9 +1414,10 @@ enum SelfTest {
                     let half = CGSize(width: natural.width/2, height: natural.height/2)
                     let range = CMTimeRange(start: CMTime(seconds: 0.5, preferredTimescale: 600),
                                             duration: CMTime(seconds: 1.0, preferredTimescale: 600))
-                    let opts = ExportOptions(timeRange: range, renderSize: half, fps: 30, format: format, codec: codec)
+                    let opts = ExportOptions(timeRange: range, renderSize: half, fps: 30, format: format, codec: codec,
+                                             includesAudio: !muted)
                     let out = try await ExportEngine.export(source: url, options: opts)
-                    SelfTest.validateExport(out, expectedSize: half, expectedDuration: 1.0)
+                    SelfTest.validateExport(out, expectedSize: half, expectedDuration: 1.0, expectsAudio: !muted)
                 } catch {
                     print("[exporttest] FAIL: \(error.localizedDescription)")
                     exit(5)
@@ -1431,7 +1434,7 @@ enum SelfTest {
         exit(7)
     }
 
-    static func validateExport(_ url: URL, expectedSize: CGSize, expectedDuration: Double) {
+    static func validateExport(_ url: URL, expectedSize: CGSize, expectedDuration: Double, expectsAudio: Bool) {
         let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) ?? 0
         if url.pathExtension == "gif" {
             if let s = CGImageSourceCreateWithURL(url as CFURL, nil) {
@@ -1451,10 +1454,11 @@ enum SelfTest {
                              dims.width, dims.height, expectedSize.width, expectedSize.height, dur, expectedDuration, size/1024))
                 let dimsOK = abs(dims.width - expectedSize.width) <= 4 && abs(dims.height - expectedSize.height) <= 4
                 let durOK = abs(dur - expectedDuration) <= 0.4
-                if dimsOK && durOK && size > 1024 {
+                let audioOK = try await asset.loadTracks(withMediaType: .audio).isEmpty != expectsAudio
+                if dimsOK && durOK && audioOK && size > 1024 {
                     print("[exporttest] PASS ✅ \(url.path)"); exit(0)
                 }
-                print("[exporttest] FAIL ❌ (dimsOK=\(dimsOK) durOK=\(durOK))"); exit(6)
+                print("[exporttest] FAIL ❌ (dimsOK=\(dimsOK) durOK=\(durOK) audioOK=\(audioOK))"); exit(6)
             } catch {
                 print("[exporttest] FAIL: \(error.localizedDescription)"); exit(6)
             }
