@@ -55,7 +55,7 @@ final class ControlProtocolTests: XCTestCase {
             insets: .init(top: 2, right: 0, bottom: 0, left: 0))!
         let cropped = image.cropping(to: rect)!
         let context = CGContext(data: nil, width: 4, height: 2, bitsPerComponent: 8,
-                                bytesPerRow: 4, space: gray, bitmapInfo: CGBitmapInfo(rawValue: 0))!
+                                bytesPerRow: 4, space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue)!
         context.draw(cropped, in: CGRect(x: 0, y: 0, width: 4, height: 2))
         let output = context.data!.assumingMemoryBound(to: UInt8.self)
         XCTAssertTrue((0..<8).allSatisfy { output[$0] == 224 })
