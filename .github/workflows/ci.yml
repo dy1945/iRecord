@@ -27,6 +27,7 @@ jobs:
           APP=build/iRecord.app/Contents/MacOS/iRecord
           "$APP" --stitchtest
           "$APP" --selectiontest
+          "$APP" --hotkeytest
       - name: Recording self-tests
         run: |
           APP=build/iRecord.app/Contents/MacOS/iRecord
@@ -35,3 +36,5 @@ jobs:
           "$APP" --exporttest mp4
           "$APP" --exporttest mp4 mute
           "$APP" --exporttest gif
+      - name: Resource use
+        run: ./scripts/measure_resources.sh build/iRecord.app/Contents/MacOS/iRecord

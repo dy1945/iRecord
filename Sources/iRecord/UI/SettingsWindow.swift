@@ -455,8 +455,8 @@ private struct SettingsRootView: View {
             sectionHeader("camera.viewfinder", "SCREENSHOT", "截图", tint: .accentColor)
             card {
                 ShortcutRow(theme: theme, action: .screenshotArea,
-                            manager: manager, recorder: recorder, conflict: areaShotConflict,
-                            hint: areaShotConflict
+                            manager: manager, recorder: recorder, warning: areaShotConflict,
+                            note: areaShotConflict
                                 ? L10n.tr("Conflicts with Finder's Eject (⌘E); ⌥⌘E is suggested.",
                                           "与「访达·推出」冲突，建议改为 ⌥⌘E")
                                 : nil)
@@ -600,10 +600,16 @@ private struct ShortcutRow: View {
     let action: ShortcutAction
     @ObservedObject var manager: ShortcutManager
     @ObservedObject var recorder: ShortcutRecorder
-    var conflict: Bool = false
+    var warning: Bool = false
     /// Optional second line under the title (e.g. conflict warning), keeps the
     /// hint attached to its row instead of breaking the card's row rhythm.
-    var hint: String? = nil
+    var note: String? = nil
+
+    private var unavailable: Bool { manager.unavailable.contains(action) }
+    private var conflict: Bool { warning || unavailable }
+    private var hint: String? {
+        unavailable ? L10n.tr("Already in use, so it doesn't work here. Choose another.", "已被占用，当前不起作用，请换一个") : note
+    }
 
     private var isCapturing: Bool { recorder.capturingAction == action }
     private var combo: KeyCombo? { manager.combo(for: action) }

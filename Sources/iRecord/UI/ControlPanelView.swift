@@ -11,7 +11,6 @@ struct ControlPanelView: View {
     @ObservedObject var controller = RecordingController.shared
     @ObservedObject var shortcuts = ShortcutManager.shared
     @Environment(\.colorScheme) private var colorScheme
-    @State private var displays: [DisplayInfo] = ScreenInfo.displays()
     @State private var windowPickerVisible = false
     @State private var saveToVisible = false
     @State private var windows: [WindowInfo] = []
@@ -142,7 +141,7 @@ struct ControlPanelView: View {
                 ActionCard(theme: theme, symbol: "display",
                            title: L10n.tr("Screen", "整屏"),
                            shortcut: shortcuts.combo(for: .recordFullScreen)?.displayString) {
-                    AppCoordinator.shared.startDisplayRecording(displays.first?.id ?? CGMainDisplayID())
+                    AppCoordinator.shared.chooseDisplayRecording()
                 }
             }
             .padding(.top, 8)

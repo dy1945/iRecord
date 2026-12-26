@@ -24,6 +24,8 @@ struct iRecordMain {
         // aligned after a pause) and `--interrupttest` (a capture that ends by
         // itself still leaves a playable file).
         if CommandLine.arguments.contains("--pausetest") { SelfTest.runReliability(interrupting: false) }
+        // `iRecord --hotkeytest`: Return is taken from other apps, then given back.
+        if CommandLine.arguments.contains("--hotkeytest") { SelfTest.runSessionKeys() }
         if CommandLine.arguments.contains("--interrupttest") { SelfTest.runReliability(interrupting: true) }
 
         // Headless export-pipeline check: `iRecord --exporttest [mp4|hevc|mov|gif]`
@@ -222,7 +224,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if controller.isRecording {
                     controller.stopRecording()
                 } else {
-                    AppCoordinator.shared.startDisplayRecording(CGMainDisplayID())
+                    // The display the pointer is on, not always the main one.
+                    AppCoordinator.shared.startDisplayRecording(ScreenInfo.displayID(containing: NSEvent.mouseLocation))
                 }
             case .recordWindow:
                 if controller.isRecording {
