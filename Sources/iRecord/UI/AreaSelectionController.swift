@@ -369,7 +369,7 @@ private final class SelectionView: NSView {
     }
 
     private func drawDimensions(for r: CGRect) {
-        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let scale = window?.backingScaleFactor ?? 2
         let text = "\(Int(r.width * scale)) × \(Int(r.height * scale))"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),

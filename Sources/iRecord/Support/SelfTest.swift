@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import AVFoundation
+import Carbon.HIToolbox
 import CoreGraphics
 import ImageIO
 import ScreenCaptureKit
@@ -1285,6 +1286,35 @@ enum SelfTest {
 
     // Kept alive for the duration of the run loop.
     private static let runner = Runner()
+
+    /// Presses Return while it's taken for a session and checks that it arrives.
+    /// Pressing a key needs Accessibility permission; without it only taking
+    /// the keys and giving them back is checked.
+    @MainActor
+    static func runSessionKeys() -> Never {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let manager = ShortcutManager.shared
+        func fail(_ reason: String) -> Never { print("[hotkeytest] FAIL: \(reason)"); exit(6) }
+        let keys: [(keyCode: Int, action: () -> Void)] = [
+            (kVK_Return, { print("[hotkeytest] PASS: Return arrived"); exit(0) }),
+            (kVK_Escape, { fail("Escape arrived instead") })
+        ]
+        guard manager.beginSessionKeys(keys) else { fail("keys not available") }
+        manager.endSessionKeys()
+        guard manager.beginSessionKeys(keys) else { fail("keys were not given back") }
+        guard CGPreflightPostEventAccess() else {
+            print("[hotkeytest] PASS: keys taken and given back (key press not tested: no permission)"); exit(0)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            for down in [true, false] {
+                CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Return), keyDown: down)?.post(tap: .cghidEventTap)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { fail("Return did not arrive") }
+        app.run()
+        exit(7)
+    }
 
     /// Records with system audio, then either pauses for 3 s in the middle or
     /// fakes a capture interruption, and checks the resulting movie.

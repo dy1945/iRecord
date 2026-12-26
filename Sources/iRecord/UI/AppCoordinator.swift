@@ -54,7 +54,7 @@ final class AppCoordinator: NSObject {
     /// Shows an alert once the current main-queue work is done. A modal alert
     /// opened from inside a main-actor task would hold up every other one,
     /// including recording state and CLI replies.
-    private func presentAlert(title: String, message: String, action: String? = nil,
+    func presentAlert(title: String, message: String, action: String? = nil,
                               onAction: (@MainActor () -> Void)? = nil) {
         RunLoop.main.perform {
             MainActor.assumeIsolated {
@@ -152,6 +152,28 @@ final class AppCoordinator: NSObject {
             guard granted else { return }
             self?.beginRecording(target: .display(displayID: displayID))
         }
+    }
+
+    /// Records the only display, or asks which one when there are several.
+    func chooseDisplayRecording() {
+        let displays = ScreenInfo.displays()
+        guard displays.count > 1 else {
+            startDisplayRecording(displays.first?.id ?? CGMainDisplayID())
+            return
+        }
+        let menu = NSMenu()
+        for display in displays {
+            let title = "\(display.name) — \(Int(display.frame.width)) × \(Int(display.frame.height))"
+            let item = NSMenuItem(title: title, action: #selector(displayChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = Int(display.id)
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    @objc private func displayChosen(_ item: NSMenuItem) {
+        startDisplayRecording(CGDirectDisplayID(item.tag))
     }
 
     func startWindowRecording(_ windowID: CGWindowID) {

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 
 /// iShot-style scrolling screenshot (长截图): after the user picks a region,
@@ -26,8 +27,6 @@ final class ScrollingCaptureController {
     private var preview: NSPanel?
     private var previewView: NSImageView?
     private var statusField: NSTextField?
-    private var keyMonitor: Any?
-    private var keyMonitorLocal: Any?
     private var autoScroll = false
     private var session: UUID?
     private var lastPreviewUpdate = Date.distantPast
@@ -132,6 +131,10 @@ final class ScrollingCaptureController {
             updatePreview()
             if stitcher.stitchedHeight >= maxStitchedPixels {
                 finish()
+                AppCoordinator.shared.presentAlert(
+                    title: L10n.tr("Maximum Length Reached", "已达到最大长度"),
+                    message: L10n.tr("The scrolling screenshot stopped at \(maxStitchedPixels) pixels. What was captured is open in the editor.",
+                                     "长截图最长 \(maxStitchedPixels) 像素，已自动停止。已截取的内容在编辑器中打开。"))
                 return
             }
         }
@@ -159,11 +162,8 @@ final class ScrollingCaptureController {
 
     private func abort(_ message: String) {
         teardown()
-        let alert = NSAlert()
-        alert.messageText = L10n.tr("Scrolling Screenshot Failed", "滚动截图失败")
-        alert.informativeText = message
-        alert.addButton(withTitle: L10n.tr("OK", "好"))
-        alert.runModal()
+        AppCoordinator.shared.presentAlert(title: L10n.tr("Scrolling Screenshot Failed", "滚动截图失败"),
+                                           message: message)
     }
 
     private func cancel() { teardown() }
@@ -174,10 +174,7 @@ final class ScrollingCaptureController {
         session = nil
         timer?.invalidate()
         timer = nil
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        keyMonitor = nil
-        if let keyMonitorLocal { NSEvent.removeMonitor(keyMonitorLocal) }
-        keyMonitorLocal = nil
+        ShortcutManager.shared.endSessionKeys()
         hud?.close(); hud = nil
         preview?.close(); preview = nil
         previewView = nil
@@ -280,25 +277,14 @@ final class ScrollingCaptureController {
         panel.orderFront(nil)
         hud = panel
 
-        // Two monitors: the global one sees keys while another app is focused
-        // (the normal case while scrolling — needs Accessibility permission);
-        // the local one covers the no-permission case when iRecord is active.
-        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return }
-            switch event.keyCode {
-            case 53: self.cancel()          // Esc
-            case 36, 76: self.finish()      // Enter
-            default: break
-            }
-        }
-        keyMonitorLocal = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            switch event.keyCode {
-            case 53: self.cancel(); return nil
-            case 36, 76: self.finish(); return nil
-            default: return event
-            }
-        }
+        // While scrolling, another app has the focus. Take the keys instead of
+        // only watching them: a Return that also reached a chat window could
+        // send an unfinished message.
+        ShortcutManager.shared.beginSessionKeys([
+            (kVK_Escape, { [weak self] in self?.cancel() }),
+            (kVK_Return, { [weak self] in self?.finish() }),
+            (kVK_ANSI_KeypadEnter, { [weak self] in self?.finish() })
+        ])
     }
 
     private func showPreview() {

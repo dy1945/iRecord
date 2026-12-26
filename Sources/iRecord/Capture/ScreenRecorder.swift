@@ -220,7 +220,10 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
                 throw RecorderError.targetNotFound
             }
             filter = SCContentFilter(desktopIndependentWindow: window)
-            scale = Self.backingScale(for: CGMainDisplayID())
+            // Use the display the window is on, or most of it.
+            let displays = content.displays
+            let index = DisplayGeometry.mostOverlapping(window.frame, among: displays.map(\.frame))
+            scale = Self.backingScale(for: index.map { displays[$0].displayID } ?? CGMainDisplayID())
             pixelSize = CGSize(width: window.frame.width * scale, height: window.frame.height * scale)
         }
 

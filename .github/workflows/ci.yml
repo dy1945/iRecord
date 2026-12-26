@@ -27,6 +27,7 @@ jobs:
           APP=build/iRecord.app/Contents/MacOS/iRecord
           "$APP" --stitchtest
           "$APP" --selectiontest
+          "$APP" --hotkeytest
       - name: Recording self-tests
         run: |
           APP=build/iRecord.app/Contents/MacOS/iRecord

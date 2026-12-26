@@ -143,12 +143,16 @@ final class ShortcutManager: ObservableObject {
     static let shared = ShortcutManager()
 
     @Published private(set) var combos: [ShortcutAction: KeyCombo] = [:]
+    /// Bindings the system refused, usually because something else holds them.
+    @Published private(set) var unavailable: Set<ShortcutAction> = []
 
     /// Set by the app to perform the bound action.
     var onTrigger: ((ShortcutAction) -> Void)?
 
     private var hotKeyRefs: [ShortcutAction: EventHotKeyRef] = [:]
     private var handlerRef: EventHandlerRef?
+    private var sessionKeys: [UInt32: (ref: EventHotKeyRef, action: () -> Void)] = [:]
+    private let firstSessionKeyID: UInt32 = 1000
     private let signature: OSType = 0x69526563 // 'iRec'
     private let defaultsKey = "shortcuts.v1"
     private let seededV2Key = "shortcuts.seeded.v2"
@@ -173,7 +177,40 @@ final class ShortcutManager: ObservableObject {
         } else {
             combos[action] = nil
         }
+        // The combination this action gave up may be one another was waiting for.
+        for waiting in unavailable where waiting != action {
+            if let combo = combos[waiting] { register(waiting, combo) }
+        }
         save()
+    }
+
+    // MARK: - Session keys
+
+    /// Takes over bare keys such as Return for the length of one operation, so
+    /// they reach iRecord instead of the app in front. Needs no permission.
+    /// Returns false when a key couldn't be taken; the others still work.
+    @discardableResult
+    func beginSessionKeys(_ keys: [(keyCode: Int, action: () -> Void)]) -> Bool {
+        endSessionKeys()
+        var complete = true
+        for (index, key) in keys.enumerated() {
+            let id = firstSessionKeyID + UInt32(index)
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(UInt32(key.keyCode), 0, EventHotKeyID(signature: signature, id: id),
+                                             GetApplicationEventTarget(), 0, &ref)
+            if status == noErr, let ref {
+                sessionKeys[id] = (ref, key.action)
+            } else {
+                complete = false
+                NSLog("[shortcuts] FAILED to take key %d (status %d)", key.keyCode, status)
+            }
+        }
+        return complete
+    }
+
+    func endSessionKeys() {
+        for key in sessionKeys.values { UnregisterEventHotKey(key.ref) }
+        sessionKeys = [:]
     }
 
     // MARK: - Carbon registration
@@ -206,15 +243,18 @@ final class ShortcutManager: ObservableObject {
                                          GetApplicationEventTarget(), 0, &ref)
         if status == noErr, let ref {
             hotKeyRefs[action] = ref
+            unavailable.remove(action)
             NSLog("[shortcuts] registered %@ = %@", action.rawValue, combo.displayString)
         } else {
-            // eventHotKeyExistsErr (-9878): another app already owns this combo.
+            // eventHotKeyExistsErr (-9878): the combo is already taken.
+            unavailable.insert(action)
             NSLog("[shortcuts] FAILED to register %@ = %@ (status %d — likely taken by another app)",
                   action.rawValue, combo.displayString, status)
         }
     }
 
     private func unregister(_ action: ShortcutAction) {
+        unavailable.remove(action)
         if let ref = hotKeyRefs[action] {
             UnregisterEventHotKey(ref)
             hotKeyRefs[action] = nil
@@ -225,6 +265,7 @@ final class ShortcutManager: ObservableObject {
     /// for isolation correctness before touching state.
     nonisolated private func handleHotKey(id: UInt32) {
         Task { @MainActor in
+            if let key = self.sessionKeys[id] { key.action(); return }
             guard let action = ShortcutAction.allCases.first(where: { $0.hotKeyID == id }) else { return }
             NSLog("[shortcuts] fired %@", action.rawValue)
             self.onTrigger?(action)
