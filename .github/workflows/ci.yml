@@ -36,3 +36,12 @@ jobs:
           "$APP" --exporttest mp4
           "$APP" --exporttest mp4 mute
           "$APP" --exporttest gif
+      - name: Resource use
+        run: ./scripts/measure_resources.sh build/iRecord.app/Contents/MacOS/iRecord
+      # Temporary: the same numbers for 1.1.1, to compare against.
+      - name: Resource use of 1.1.1
+        run: |
+          git fetch -q --depth=1 origin 12adc0a4ff845dbc713df475099eac02c051a7a8
+          git worktree add -q ../baseline FETCH_HEAD
+          (cd ../baseline && ./scripts/build_app.sh release > /dev/null)
+          ./scripts/measure_resources.sh ../baseline/build/iRecord.app/Contents/MacOS/iRecord
