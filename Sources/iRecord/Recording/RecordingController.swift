@@ -254,7 +254,7 @@ final class RecordingController: ObservableObject {
 
     /// Base name for a finished recording, per the settings mockup:
     /// `录屏 2026-09-19 09-01-30` (seconds included to avoid collisions).
-    static func recordingBaseName(date: Date = Date()) -> String {
+    nonisolated static func recordingBaseName(date: Date = Date()) -> String {
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HH-mm-ss"
         return "\(L10n.tr("Recording", "录屏")) \(df.string(from: date))"
