@@ -284,7 +284,11 @@ private final class SelectionView: NSView {
         toggle(L10n.tr("Show Cursor", "显示光标"), c.showsCursor, #selector(toggleCursor))
         toggle(L10n.tr("Highlight Clicks", "点击高亮"), c.highlightClicks, #selector(toggleClicks))
         toggle(L10n.tr("System Audio", "系统声音"), c.captureSystemAudio, #selector(toggleSystemAudio))
-        toggle(L10n.tr("Microphone", "麦克风"), c.captureMicrophone, #selector(toggleMic))
+        // Access is checked when recording starts: an alert here would open
+        // behind this overlay.
+        if PermissionsManager.supportsMicrophoneCapture {
+            toggle(L10n.tr("Microphone", "麦克风"), c.captureMicrophone, #selector(toggleMic))
+        }
         menu.addItem(.separator())
         let fps30 = NSMenuItem(title: L10n.tr("Capture 30 FPS", "采集 30 FPS"), action: #selector(setFPS30), keyEquivalent: "")
         fps30.target = self; fps30.state = c.captureFPS == 30 ? .on : .off
@@ -303,11 +307,7 @@ private final class SelectionView: NSView {
     @objc private func toggleCursor() { RecordingController.shared.showsCursor.toggle() }
     @objc private func toggleClicks() { RecordingController.shared.highlightClicks.toggle() }
     @objc private func toggleSystemAudio() { RecordingController.shared.captureSystemAudio.toggle() }
-    @objc private func toggleMic() {
-        let c = RecordingController.shared
-        c.captureMicrophone.toggle()
-        if c.captureMicrophone { Task { _ = await PermissionsManager.requestMicrophonePermission() } }
-    }
+    @objc private func toggleMic() { RecordingController.shared.captureMicrophone.toggle() }
     @objc private func setFPS30() { RecordingController.shared.captureFPS = 30 }
     @objc private func setFPS60() { RecordingController.shared.captureFPS = 60 }
     @objc private func cancelFromMenu() { onCancel?() }

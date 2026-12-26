@@ -195,9 +195,9 @@ struct ControlPanelView: View {
                 ToggleCard(theme: theme, symbol: "speaker.wave.2",
                            label: L10n.tr("System", "系统声"), isOn: $controller.captureSystemAudio)
                 ToggleCard(theme: theme, symbol: "mic",
-                           label: L10n.tr("Mic", "麦克风"), isOn: $controller.captureMicrophone) { on in
-                    if on { Task { _ = await PermissionsManager.requestMicrophonePermission() } }
-                }
+                           label: L10n.tr("Mic", "麦克风"),
+                           isOn: Binding(get: { controller.captureMicrophone },
+                                         set: { AppCoordinator.shared.setMicrophoneEnabled($0) }))
             }
             .padding(.top, 10)
         }
@@ -799,13 +799,11 @@ private struct ToggleCard: View {
     let symbol: String
     let label: String
     @Binding var isOn: Bool
-    var onChange: ((Bool) -> Void)? = nil
     @State private var hover = false
 
     var body: some View {
         Button {
             isOn.toggle()
-            onChange?(isOn)
         } label: {
             VStack(spacing: 5) {
                 Image(systemName: symbol)

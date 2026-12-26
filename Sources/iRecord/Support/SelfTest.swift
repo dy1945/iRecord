@@ -1274,7 +1274,7 @@ enum SelfTest {
                 exit(4)
             }
         }
-        func recorder(_ recorder: ScreenRecorder, didFinishRecordingTo url: URL) {
+        func recorder(_ recorder: ScreenRecorder, didFinishRecordingTo url: URL, interruption: Error?) {
             if let onFinish { onFinish(url) } else { SelfTest.validate(url) }
         }
         func recorder(_ recorder: ScreenRecorder, didFailWith error: Error) {
@@ -1285,6 +1285,51 @@ enum SelfTest {
 
     // Kept alive for the duration of the run loop.
     private static let runner = Runner()
+
+    /// Records with system audio, then either pauses for 3 s in the middle or
+    /// fakes a capture interruption, and checks the resulting movie.
+    static func runReliability(interrupting: Bool) -> Never {
+        let tag = interrupting ? "[interrupttest]" : "[pausetest]"
+        guard PermissionsManager.hasScreenRecordingPermission() else {
+            print("\(tag) FAIL: Screen Recording permission not granted."); exit(2)
+        }
+        var config = RecordingConfiguration(target: .display(displayID: CGMainDisplayID()))
+        config.fps = 30
+        config.outputFormat = .mov
+        config.captureSystemAudio = true
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("irecord-reliability.mov")
+        runner.recorder.delegate = runner
+        runner.onFinish = { url in
+            Task {
+                do {
+                    let asset = AVURLAsset(url: url)
+                    var ends: [Double] = []
+                    for type in [AVMediaType.video, .audio] {
+                        guard let track = try await asset.loadTracks(withMediaType: type).first else { continue }
+                        ends.append(try await track.load(.timeRange).end.seconds)
+                    }
+                    print("\(tag) video/audio end at \(ends) s")
+                    // About 4 s recorded; a pause that leaked in would make it 7.
+                    let ok = ends.count == 2 && ends.allSatisfy { $0 > 2 && $0 < 5.5 } && abs(ends[0] - ends[1]) < 0.5
+                    print("\(tag) \(ok ? "PASS" : "FAIL")"); exit(ok ? 0 : 6)
+                } catch { print("\(tag) FAIL: \(error.localizedDescription)"); exit(6) }
+            }
+        }
+        runner.recorder.start(configuration: config, outputURL: url)
+        func at(_ seconds: Double, _ body: @escaping () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: body)
+        }
+        if interrupting {
+            at(5) { runner.recorder.interrupt(RecorderError.targetNotFound) }
+        } else {
+            at(3) { runner.recorder.pause() }
+            at(6) { runner.recorder.resume() }
+            at(8) { runner.recorder.stop() }
+        }
+        at(30) { print("\(tag) FAIL: timed out"); exit(3) }
+        CFRunLoopRun()
+        exit(7)
+    }
 
     static func run(arguments: [String]) -> Never {
         let seconds = arguments.count > 0 ? (Double(arguments[0]) ?? 3.0) : 3.0

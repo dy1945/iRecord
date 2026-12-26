@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import ScreenCaptureKit
+import ControlProtocol
 
 /// Still-image screen capture for the screenshot feature.
 ///
@@ -72,44 +73,24 @@ enum ScreenshotCapture {
     /// Crops a global Cocoa rect out of the frozen displays. Returns nil when
     /// the rect does not intersect any frozen display.
     static func crop(globalRect: CGRect, from frozen: [FrozenDisplay]) -> CGImage? {
-        var canvas: CGImage?
-        // Compose in case the selection spans displays: draw all intersections
-        // into a single bitmap sized to the (possibly cross-display) rect.
-        let scale = frozen.first?.scale ?? 2
-        let pxW = Int((globalRect.width * scale).rounded())
-        let pxH = Int((globalRect.height * scale).rounded())
-        guard pxW > 0, pxH > 0,
-              let ctx = CGContext(data: nil, width: pxW, height: pxH,
+        guard let layout = ScreenshotCropLayout.make(
+                selection: globalRect,
+                displays: frozen.map { .init(frame: $0.frame, scale: $0.scale) }),
+              let ctx = CGContext(data: nil, width: layout.width, height: layout.height,
                                   bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return nil }
 
+        // Only matters where a lower-resolution display is scaled up to match.
+        ctx.interpolationQuality = .high
         var drew = false
-        for d in frozen {
-            let inter = d.frame.intersection(globalRect)
-            guard !inter.isNull, inter.width > 0, inter.height > 0 else { continue }
-            // Crop rect in the display image's pixel space (top-left origin).
-            let localX = inter.origin.x - d.frame.origin.x
-            let localYBottom = inter.origin.y - d.frame.origin.y
-            let localYTop = d.frame.height - localYBottom - inter.height
-            let cropPx = CGRect(x: (localX * d.scale).rounded(),
-                                y: (localYTop * d.scale).rounded(),
-                                width: (inter.width * d.scale).rounded(),
-                                height: (inter.height * d.scale).rounded())
-            guard let piece = d.image.cropping(to: cropPx) else { continue }
-            // Destination in the output bitmap (also top-left origin pixels).
-            let dstX = ((inter.origin.x - globalRect.origin.x) * scale).rounded()
-            let dstYBottom = inter.origin.y - globalRect.origin.y
-            let dstYTop = globalRect.height - dstYBottom - inter.height
-            let dst = CGRect(x: dstX, y: (dstYTop * scale).rounded(),
-                             width: cropPx.width, height: cropPx.height)
-            ctx.draw(piece, in: dst)
+        for piece in layout.pieces {
+            guard let image = frozen[piece.display].image.cropping(to: piece.source) else { continue }
+            ctx.draw(image, in: piece.destination)
             drew = true
         }
-        guard drew else { return nil }
-        canvas = ctx.makeImage()
-        return canvas
+        return drew ? ctx.makeImage() : nil
     }
 
     enum CaptureError: Error, LocalizedError {

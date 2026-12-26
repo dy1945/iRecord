@@ -3,6 +3,7 @@ import ScreenCaptureKit
 import AVFoundation
 import CoreMedia
 import CoreGraphics
+import ControlProtocol
 import OSLog
 
 /// High-level recorder state, observable by the UI.
@@ -17,7 +18,9 @@ enum RecorderState: Equatable {
 
 protocol ScreenRecorderDelegate: AnyObject {
     func recorder(_ recorder: ScreenRecorder, didChangeState state: RecorderState)
-    func recorder(_ recorder: ScreenRecorder, didFinishRecordingTo url: URL)
+    /// `interruption` is set when the capture ended by itself (the system or the
+    /// user stopped sharing, the disk filled up…); `url` holds what was recorded.
+    func recorder(_ recorder: ScreenRecorder, didFinishRecordingTo url: URL, interruption: Error?)
     func recorder(_ recorder: ScreenRecorder, didFailWith error: Error)
 }
 
@@ -28,6 +31,7 @@ enum RecorderError: LocalizedError {
     case writerSetupFailed(String)
     case alreadyRecording
     case notRecording
+    case nothingCaptured
 
     var errorDescription: String? {
         switch self {
@@ -36,6 +40,7 @@ enum RecorderError: LocalizedError {
         case .writerSetupFailed(let m): return "Could not set up the video writer: \(m)"
         case .alreadyRecording: return "A recording is already in progress."
         case .notRecording: return "There is no active recording."
+        case .nothingCaptured: return L10n.tr("Recording ended before anything was captured.", "录制在采集到画面之前就结束了。")
         }
     }
 }
@@ -63,9 +68,14 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
     private var micAudioInput: AVAssetWriterInput?
 
     private var sessionStarted = false
-    private var isPaused = false
 
+    /// Guards `state` transitions, `clock` and the two flags below.
     private let stateLock = NSLock()
+    /// Recording timeline without the paused stretches, in host-clock seconds.
+    private var clock = RecordingClock()
+    /// Stop or interruption that arrived while capture was still starting.
+    private var stopRequested = false
+    private var pendingInterruption: Error?
     private(set) var state: RecorderState = .idle {
         didSet {
             let s = state
@@ -86,18 +96,13 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
     // reports as single-digit fps). Instead we keep the latest frame and a
     // timer appends it at a strict cadence — repeating the previous frame
     // when the screen is static — producing a constant-frame-rate file whose
-    // duration matches wall-clock time. Paused time is excluded by shifting
-    // the wall anchor.
+    // duration matches wall-clock time. Paused time is excluded by `clock`.
     private var latestVideoFrame: CMSampleBuffer?
     private var pixelAdaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var cfrTimer: DispatchSourceTimer?
     private var frameDuration = CMTime.invalid
     private var framesWritten = 0
     private var firstFramePTS: CMTime?
-    private var wallAnchor: CFAbsoluteTime?
-    private var totalPaused: CFAbsoluteTime = 0
-    private var pauseBegan: CFAbsoluteTime?
-    private var lastVideoPTS: CMTime?
 
     // MARK: - Public API
 
@@ -119,17 +124,16 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         self.latestVideoFrame = nil
         self.framesWritten = 0
         self.firstFramePTS = nil
-        self.wallAnchor = nil
-        self.totalPaused = 0
-        self.pauseBegan = nil
-        self.lastVideoPTS = nil
         self.sessionStarted = false
-        self.isPaused = false
+        self.clock = RecordingClock()
+        self.stopRequested = false
+        self.pendingInterruption = nil
 
         Task {
             do {
                 try await self.configureAndStart(config: config, url: url)
             } catch {
+                if self.writer?.status == .writing { self.writer?.cancelWriting() }
                 self.handleFailure(error)
             }
         }
@@ -138,29 +142,48 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
     func pause() {
         stateLock.lock(); defer { stateLock.unlock() }
         guard case .recording = state else { return }
-        isPaused = true
-        pauseBegan = CFAbsoluteTimeGetCurrent()
+        clock.pause(at: Self.now())
         state = .paused
     }
 
     func resume() {
         stateLock.lock(); defer { stateLock.unlock() }
         guard case .paused = state else { return }
-        if let began = pauseBegan {
-            totalPaused += CFAbsoluteTimeGetCurrent() - began
-            pauseBegan = nil
-        }
-        isPaused = false
+        clock.resume(at: Self.now())
         state = .recording
     }
 
-    /// Stop recording and finalize the file.
-    func stop() {
-        guard isRecording else { return }
-        state = .finishing
-        Task {
-            await self.finish()
+    /// Stop recording and finalize the file. While capture is still starting,
+    /// the stop takes effect as soon as it has started.
+    func stop() { end(interruption: nil) }
+
+    /// The capture ended by itself. Finalizes what was recorded so far instead
+    /// of throwing it away.
+    func interrupt(_ error: Error) {
+        log.error("Capture interrupted: \(error.localizedDescription)")
+        end(interruption: error)
+    }
+
+    private func end(interruption: Error?) {
+        stateLock.lock()
+        switch state {
+        case .preparing:
+            stopRequested = true
+            if pendingInterruption == nil { pendingInterruption = interruption }
+            stateLock.unlock()
+        case .recording, .paused:
+            state = .finishing      // only the first caller gets here
+            stateLock.unlock()
+            Task { await self.finish(interruption: interruption) }
+        default:
+            stateLock.unlock()
         }
+    }
+
+    /// Host-clock seconds: the clock ScreenCaptureKit stamps samples with. It
+    /// doesn't advance during sleep or jump when the system time changes.
+    private static func now() -> Double {
+        CMClockGetTime(CMClockGetHostTimeClock()).seconds
     }
 
     // MARK: - Setup
@@ -244,8 +267,16 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         self.stream = stream
 
         try await stream.startCapture()
-        state = .recording
+        captureDidStart()
         log.info("Recording started: \(streamConfig.width)x\(streamConfig.height) @ \(config.fps)fps")
+    }
+
+    private func captureDidStart() {
+        stateLock.lock()
+        state = .recording
+        let stop = stopRequested, interruption = pendingInterruption
+        stateLock.unlock()
+        if stop { end(interruption: interruption) }
     }
 
     private func setupWriter(config: RecordingConfiguration, url: URL, pixelSize: CGSize) throws {
@@ -259,6 +290,11 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         } catch {
             throw RecorderError.writerSetupFailed(error.localizedDescription)
         }
+
+        // Flush a playable fragment regularly, so a crash or power loss costs
+        // seconds, not the whole recording. finishWriting() still produces a
+        // regular movie.
+        if fileType == .mov { writer.movieFragmentInterval = CMTime(value: 5, timescale: 1) }
 
         let bitrate = config.bitrate > 0
             ? config.bitrate
@@ -328,7 +364,7 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
 
     // MARK: - Finish
 
-    private func finish() async {
+    private func finish(interruption: Error?) async {
         // Stop capture first so no new buffers arrive.
         if let stream {
             try? await stream.stopCapture()
@@ -337,29 +373,41 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
 
         // Stop the cadence timer and flush the frames still due up to now, so
         // the file's duration matches the wall-clock recording length.
-        cfrTimer?.cancel()
-        cfrTimer = nil
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            sampleQueue.async { [weak self] in
-                self?.appendDueFrames()
-                cont.resume()
+        let captured = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            sampleQueue.async { [self] in
+                cfrTimer?.cancel()
+                cfrTimer = nil
+                appendDueFrames()
+                cont.resume(returning: framesWritten > 0)
             }
         }
-
-        videoInput?.markAsFinished()
-        systemAudioInput?.markAsFinished()
-        micAudioInput?.markAsFinished()
 
         guard let writer, let url = outputURL, let config = configuration else {
             state = .idle
             return
         }
 
-        await writer.finishWriting()
+        var interruption = interruption
+        if writer.status == .writing {
+            guard captured else {
+                writer.cancelWriting()
+                handleFailure(interruption ?? RecorderError.nothingCaptured)
+                return
+            }
+            videoInput?.markAsFinished()
+            systemAudioInput?.markAsFinished()
+            micAudioInput?.markAsFinished()
+            await writer.finishWriting()
+        }
 
-        if writer.status == .failed {
-            handleFailure(writer.error ?? RecorderError.writerSetupFailed("unknown"))
-            return
+        if writer.status != .completed {
+            // E.g. the disk filled up. Fragments already on disk may still play.
+            let error = writer.error ?? RecorderError.writerSetupFailed("unknown")
+            guard await RecordingRecovery.isPlayable(url) else {
+                handleFailure(error)
+                return
+            }
+            interruption = interruption ?? error
         }
 
         // Convert to GIF if requested.
@@ -368,21 +416,21 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
                 let gifURL = url.deletingPathExtension().appendingPathExtension("gif")
                 try await GIFExporter.export(from: url, to: gifURL, fps: config.gifFPS)
                 try? FileManager.default.removeItem(at: url)
-                deliverFinished(gifURL)
+                deliverFinished(gifURL, interruption: interruption)
             } catch {
                 handleFailure(error)
             }
         } else {
-            deliverFinished(url)
+            deliverFinished(url, interruption: interruption)
         }
     }
 
-    private func deliverFinished(_ url: URL) {
+    private func deliverFinished(_ url: URL, interruption: Error?) {
         state = .idle
         cleanup()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.delegate?.recorder(self, didFinishRecordingTo: url)
+            self.delegate?.recorder(self, didFinishRecordingTo: url, interruption: interruption)
         }
     }
 
@@ -407,9 +455,6 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         cfrTimer = nil
         framesWritten = 0
         firstFramePTS = nil
-        wallAnchor = nil
-        totalPaused = 0
-        pauseBegan = nil
         configuration = nil
         sessionStarted = false
     }
@@ -439,7 +484,7 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
 
 extension ScreenRecorder: SCStreamDelegate {
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        handleFailure(error)
+        interrupt(error)
     }
 }
 
@@ -449,25 +494,20 @@ extension ScreenRecorder: SCStreamOutput {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
 
-        // Drop everything while paused.
-        stateLock.lock()
-        let paused = isPaused
-        stateLock.unlock()
-
         switch type {
         case .screen:
-            handleVideo(sampleBuffer, paused: paused)
+            handleVideo(sampleBuffer)
         case .audio:
-            if !paused { append(sampleBuffer, to: systemAudioInput) }
+            append(sampleBuffer, to: systemAudioInput)
         default:
             // .microphone (macOS 15+)
             if #available(macOS 15.0, *), type == .microphone {
-                if !paused { append(sampleBuffer, to: micAudioInput) }
+                append(sampleBuffer, to: micAudioInput)
             }
         }
     }
 
-    private func handleVideo(_ sampleBuffer: CMSampleBuffer, paused: Bool) {
+    private func handleVideo(_ sampleBuffer: CMSampleBuffer) {
         // Only keep complete frames.
         guard let attachmentsArray = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let attachments = attachmentsArray.first,
@@ -488,7 +528,9 @@ extension ScreenRecorder: SCStreamOutput {
             writer.startSession(atSourceTime: pts)
             sessionStarted = true
             firstFramePTS = pts
-            wallAnchor = CFAbsoluteTimeGetCurrent()
+            stateLock.lock()
+            clock.start(at: Self.now())
+            stateLock.unlock()
             startCFRTimer()
         }
     }
@@ -514,13 +556,15 @@ extension ScreenRecorder: SCStreamOutput {
     /// and stays locked to real time regardless of capture jitter or drops.
     private func appendDueFrames() {
         guard sessionStarted, let videoInput, let adaptor = pixelAdaptor,
-              let config = configuration, let wallAnchor, let firstFramePTS else { return }
+              let config = configuration, let firstFramePTS else { return }
+        if let writer, writer.status == .failed {
+            interrupt(writer.error ?? RecorderError.writerSetupFailed("unknown"))
+            return
+        }
         stateLock.lock()
-        let paused = isPaused
+        let elapsed = clock.elapsed(at: Self.now())
         stateLock.unlock()
-        guard !paused else { return }
 
-        let elapsed = CFAbsoluteTimeGetCurrent() - wallAnchor - totalPaused
         let targetCount = Int(elapsed * Double(config.fps))
         while framesWritten < targetCount {
             guard videoInput.isReadyForMoreMediaData,
@@ -529,7 +573,6 @@ extension ScreenRecorder: SCStreamOutput {
             let pts = CMTimeAdd(firstFramePTS, CMTimeMultiply(frameDuration, multiplier: Int32(framesWritten)))
             if adaptor.append(pixelBuffer, withPresentationTime: pts) {
                 framesWritten += 1
-                lastVideoPTS = pts
             } else {
                 return
             }
@@ -538,6 +581,26 @@ extension ScreenRecorder: SCStreamOutput {
 
     private func append(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput?) {
         guard sessionStarted, let input, input.isReadyForMoreMediaData else { return }
-        input.append(sampleBuffer)
+        let captured = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+        stateLock.lock()
+        let offset = clock.offset(forSampleAt: captured)
+        stateLock.unlock()
+        // nil: captured while paused.
+        guard let offset, let shifted = Self.shift(sampleBuffer, back: offset) else { return }
+        input.append(shifted)
+    }
+
+    /// Moves a sample earlier by `seconds`, closing the gap a pause left.
+    private static func shift(_ sampleBuffer: CMSampleBuffer, back seconds: Double) -> CMSampleBuffer? {
+        guard seconds > 0 else { return sampleBuffer }
+        let delta = CMTime(seconds: seconds, preferredTimescale: 1_000_000_000)
+        guard var timing = try? sampleBuffer.sampleTimingInfos() else { return nil }
+        for i in timing.indices {
+            timing[i].presentationTimeStamp = CMTimeSubtract(timing[i].presentationTimeStamp, delta)
+            if timing[i].decodeTimeStamp.isValid {
+                timing[i].decodeTimeStamp = CMTimeSubtract(timing[i].decodeTimeStamp, delta)
+            }
+        }
+        return try? CMSampleBuffer(copying: sampleBuffer, withNewTiming: timing)
     }
 }

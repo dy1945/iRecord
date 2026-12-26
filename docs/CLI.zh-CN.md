@@ -80,7 +80,7 @@ if [ -z "$CLI" ]; then CLI=/Applications/iRecord.app/Contents/Helpers/irecord; f
 
 JSON 外层含 `ok`、`code`、`message`、`values`，窗口列表为 `windows`；values 与窗口字段当前均为字符串。成功退出码 0，操作失败 1，参数错误 2。`permission_required` 表示需在系统设置授权 App；CLI 不自动弹出权限确认。socket 超时不会取消录屏或导出，应先查 status，再用同一 session_id 重试。
 
-活动/未导出 CLI 会话不会被重复 start 覆盖。导出失败保留原始素材，status 返回 source_path；可修正输出路径后重试。会话只在 App 当前进程有效，重启后不恢复会话；重启前务必导出。App 被强制结束后的临时素材需手动恢复。
+活动/未导出 CLI 会话不会被重复 start 覆盖。导出失败保留原始素材，status 返回 source_path；可修正输出路径后重试。会话只在 App 当前进程有效，重启后不恢复会话；重启前务必导出。App 被强制结束后，下次启动会把未导出的素材自动移到录制目录。
 
 本地 IPC 使用 Unix socket，目录权限 0700、socket 0600，并校验对端 UID。不开放网络端口；同一 macOS 用户下的进程可以控制 App。录屏权限仍受系统 TCC 控制。开发构建默认使用 ad-hoc 签名，升级仍可能重新要求授权。安装公司证书后，用 `IRECORD_SIGN_IDENTITY="Apple Development: …" ./scripts/build_app.sh release` 构建；同一 bundle ID 和稳定签名可保留 TCC 授权。CLI 可用 `irecord permission request` 触发首次授权入口，但 macOS 权限选择仍需用户完成。
 

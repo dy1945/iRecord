@@ -445,10 +445,9 @@ extension ExportEditorWindowController: NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         player.pause()
-        // Clean up the recording intermediate if the user closed without exporting.
-        if !didExportOrSave {
-            try? FileManager.default.removeItem(at: sourceURL)
-        }
+        // Exported or deliberately discarded: either way the original is done.
+        // Left behind, it would come back as an unsaved recording.
+        try? FileManager.default.removeItem(at: sourceURL)
         EditorPresenter.shared.didClose(self)
     }
 }

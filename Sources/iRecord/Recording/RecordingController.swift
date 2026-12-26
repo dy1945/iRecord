@@ -91,14 +91,19 @@ final class RecordingController: ObservableObject {
     }
 
     /// Callback fired when a recording finishes (used to open the file / show toast).
-    var onFinished: ((URL) -> Void)?
+    /// The error is set when the recording was cut short.
+    var onFinished: ((URL, Error?) -> Void)?
+    /// Fired when a recording failed and nothing could be kept.
+    var onFailed: ((Error) -> Void)?
+    /// Set while the app waits for the recording to finish before quitting.
+    private var quitHandler: (() -> Void)?
 
     private init() {
         fps = defaults.object(forKey: "fps") as? Int ?? 60
         codec = VideoCodec(rawValue: defaults.string(forKey: "codec") ?? "") ?? .h264
         outputFormat = OutputFormat(rawValue: defaults.string(forKey: "format") ?? "") ?? .mp4
         captureSystemAudio = defaults.bool(forKey: "sysAudio")
-        captureMicrophone = defaults.bool(forKey: "mic")
+        captureMicrophone = PermissionsManager.supportsMicrophoneCapture && defaults.bool(forKey: "mic")
         captureFPS = defaults.object(forKey: "captureFPS") as? Int ?? 60
         showsCursor = defaults.object(forKey: "cursor") as? Bool ?? true
         highlightClicks = defaults.bool(forKey: "clicks")
@@ -163,7 +168,7 @@ final class RecordingController: ObservableObject {
         recordingFileSize = 0
         discardOnFinish = false
 
-        let url = Self.makeTempOutputURL(format: .mov)
+        let url = RecordingRecovery.makeURL()
         activeTempURL = url
         recorder.start(configuration: config, outputURL: url)
     }
@@ -192,6 +197,15 @@ final class RecordingController: ObservableObject {
     func cancelRecording() {
         guard isRecording else { return }
         discardOnFinish = true
+        recorder.stop()
+    }
+
+    /// Ends the recording because the app is quitting, then calls `completion`.
+    /// Unless discarded, the original video goes straight to the recording folder.
+    func finishForQuit(discard: Bool, completion: @escaping () -> Void) {
+        guard isRecording else { completion(); return }
+        discardOnFinish = discard
+        quitHandler = completion
         recorder.stop()
     }
 
@@ -237,14 +251,6 @@ final class RecordingController: ObservableObject {
     }
 
     // MARK: - Output paths
-
-    private static func makeTempOutputURL(format: OutputFormat) -> URL {
-        let dir = FileManager.default.temporaryDirectory
-        let stamp = UUID().uuidString
-        // GIF is converted from an MP4 first.
-        let ext = (format == .gif) ? "mp4" : format.fileExtension
-        return dir.appendingPathComponent("iRecord-\(stamp).\(ext)")
-    }
 
     /// Base name for a finished recording, per the settings mockup:
     /// `录屏 2026-09-19 09-01-30` (seconds included to avoid collisions).
@@ -292,7 +298,7 @@ extension RecordingController: ScreenRecorderDelegate {
         }
     }
 
-    nonisolated func recorder(_ recorder: ScreenRecorder, didFinishRecordingTo url: URL) {
+    nonisolated func recorder(_ recorder: ScreenRecorder, didFinishRecordingTo url: URL, interruption: Error?) {
         Task { @MainActor in
             self.stopTimer()
             if self.discardOnFinish {
@@ -301,18 +307,33 @@ extension RecordingController: ScreenRecorderDelegate {
                 self.activeTempURL = nil
                 self.recordingFileSize = 0
                 try? FileManager.default.removeItem(at: url)
+                self.quitHandler?()
                 return
             }
             // Hand the raw intermediate to the editor; saving happens after export.
-            self.onFinished?(url)
+            if let quit = self.quitHandler {
+                // If the folder isn't available the file stays in the unsaved
+                // folder and is recovered at the next launch.
+                _ = try? RecordingExportDestination.save(url, in: self.outputDirectory,
+                                                         baseName: Self.recordingBaseName(),
+                                                         extension: url.pathExtension)
+                quit()
+                return
+            }
+            if let interruption { self.lastErrorMessage = interruption.localizedDescription }
+            self.onFinished?(url, interruption)
         }
     }
 
     nonisolated func recorder(_ recorder: ScreenRecorder, didFailWith error: Error) {
         Task { @MainActor in
-            self.lastErrorMessage = error.localizedDescription
+            let discarded = self.discardOnFinish
             self.discardOnFinish = false
             self.stopTimer()
+            if let quit = self.quitHandler { quit(); return }
+            guard !discarded else { return }
+            self.lastErrorMessage = error.localizedDescription
+            self.onFailed?(error)
         }
     }
 }
