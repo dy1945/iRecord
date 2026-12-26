@@ -1,6 +1,7 @@
 import AppKit
 import AVKit
 import AVFoundation
+import ControlProtocol
 import CoreMedia
 
 /// Kap-style post-recording editor: preview the clip, trim it, choose the output
@@ -17,6 +18,10 @@ final class ExportEditorWindowController: NSWindowController {
     private let playerView = AVPlayerView()
 
     private var nativeSize = CGSize(width: 1280, height: 720)
+    private var nativeFPS = 30
+    /// Set once the user picks a size or frame rate, so switching format keeps it.
+    private var sizeEdited = false
+    private var fpsEdited = false
     private var trimStart: CMTime?
     private var trimEnd: CMTime?
     private var didExportOrSave = false
@@ -31,6 +36,8 @@ final class ExportEditorWindowController: NSWindowController {
     private let formatPopup = NSPopUpButton()
     private let destinationPopup = NSPopUpButton()
     private let convertButton = NSButton()
+    private let saveOriginalButton = NSButton()
+    private let lockButton = NSButton()
     private let muteButton = NSButton()
     private let statusLabel = NSTextField(labelWithString: "")
     // Rotating circular progress shown over the preview during conversion.
@@ -57,6 +64,7 @@ final class ExportEditorWindowController: NSWindowController {
             backing: .buffered, defer: false)
         window.title = sourceURL.deletingPathExtension().lastPathComponent
         window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 680, height: 420)
         window.center()
         super.init(window: window)
         window.delegate = self
@@ -100,14 +108,13 @@ final class ExportEditorWindowController: NSWindowController {
         bar.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(bar)
 
-        // Left group: mute + trim + size + scale + fps
+        // Top row: mute + trim + size + scale + fps. Bottom row: format + destination.
         let trimButton = NSButton(title: L10n.tr(" Trim", " 剪辑"), target: self, action: #selector(beginTrim))
         trimButton.bezelStyle = .rounded
         trimButton.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Trim")
         trimButton.imagePosition = .imageLeading
 
-        // Mute toggle: the recording may carry system/mic audio; let the user play
-        // it back with sound or silenced. Default is sound on.
+        // Mute toggle: applies to the preview and to the exported video.
         muteButton.bezelStyle = .rounded
         muteButton.setButtonType(.toggle)
         muteButton.imagePosition = .imageOnly
@@ -118,6 +125,15 @@ final class ExportEditorWindowController: NSWindowController {
         configureNumberField(widthField, width: 58)
         configureNumberField(heightField, width: 58)
         configureNumberField(fpsField, width: 42)
+        for field in [widthField, heightField, fpsField] { field.delegate = self }
+
+        lockButton.bezelStyle = .rounded
+        lockButton.setButtonType(.toggle)
+        lockButton.imagePosition = .imageOnly
+        lockButton.state = .on
+        lockButton.target = self
+        lockButton.action = #selector(toggleLock)
+        updateLockButton()
 
         scalePopup.addItems(withTitles: ["100%", "75%", "50%", "25%"])
         scalePopup.target = self
@@ -141,6 +157,7 @@ final class ExportEditorWindowController: NSWindowController {
             widthField,
             NSTextField(labelWithString: "×"),
             heightField,
+            lockButton,
             scalePopup,
             NSTextField(labelWithString: "FPS"),
             fpsField
@@ -156,6 +173,13 @@ final class ExportEditorWindowController: NSWindowController {
         convertButton.target = self
         convertButton.action = #selector(convert)
 
+        saveOriginalButton.title = L10n.tr("Save Original", "保存原片")
+        saveOriginalButton.bezelStyle = .rounded
+        saveOriginalButton.target = self
+        saveOriginalButton.action = #selector(saveOriginal)
+        saveOriginalButton.toolTip = L10n.tr("Saves the recording as it is, without converting. Trim, sound and size settings don't apply.",
+                                             "直接保存录制的原始视频，不重新转换；剪辑、静音和尺寸设置不生效。")
+
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
 
@@ -163,6 +187,7 @@ final class ExportEditorWindowController: NSWindowController {
             statusLabel,
             formatPopup,
             destinationPopup,
+            saveOriginalButton,
             convertButton
         ])
         rightStack.orientation = .horizontal
@@ -182,13 +207,13 @@ final class ExportEditorWindowController: NSWindowController {
             bar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             bar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            bar.heightAnchor.constraint(equalToConstant: 52),
+            bar.heightAnchor.constraint(equalToConstant: 84),
 
             leftStack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14),
-            leftStack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            leftStack.centerYAnchor.constraint(equalTo: bar.topAnchor, constant: 24),
 
             rightStack.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -14),
-            rightStack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            rightStack.centerYAnchor.constraint(equalTo: bar.bottomAnchor, constant: -24),
 
             circularProgress.centerXAnchor.constraint(equalTo: playerView.centerXAnchor),
             circularProgress.centerYAnchor.constraint(equalTo: playerView.centerYAnchor),
@@ -217,18 +242,59 @@ final class ExportEditorWindowController: NSWindowController {
         let oriented = natural.applying(transform)
         let size = CGSize(width: abs(oriented.width), height: abs(oriented.height))
         let nominalFPS = (try? await track.load(.nominalFrameRate)) ?? Float(captureFPS)
+        let hasAudio = ((try? await asset.loadTracks(withMediaType: .audio)) ?? []).isEmpty == false
 
         await MainActor.run {
             self.nativeSize = size
-            self.widthField.integerValue = Int(size.width)
-            self.heightField.integerValue = Int(size.height)
-            self.fpsField.integerValue = Int(nominalFPS.rounded()) > 0 ? Int(nominalFPS.rounded()) : self.captureFPS
+            self.nativeFPS = Int(nominalFPS.rounded()) > 0 ? Int(nominalFPS.rounded()) : self.captureFPS
+            self.muteButton.isEnabled = hasAudio
+            self.applyFormatDefaults()
         }
     }
 
     // MARK: - Actions
 
+    private var isGIF: Bool { formats[formatPopup.indexOfSelectedItem].format == .gif }
+
+    /// Fills in size and frame rate for the chosen format, except where the
+    /// user has already picked their own.
+    private func applyFormatDefaults() {
+        let defaults = RecordingExportPolicy.editorDefaults(isGIF: isGIF, sourceSize: nativeSize, sourceFPS: nativeFPS)
+        if !sizeEdited {
+            widthField.integerValue = Int(defaults.size.width)
+            heightField.integerValue = Int(defaults.size.height)
+            // Nothing selected = a size that isn't one of the percentages.
+            scalePopup.selectItem(at: defaults.size.width == nativeSize.width ? 0 : -1)
+        }
+        if !fpsEdited { fpsField.integerValue = defaults.fps }
+        // GIFs are always written in the recording's own proportions.
+        if isGIF, lockButton.state == .off {
+            lockButton.state = .on
+            toggleLock()
+        }
+        lockButton.isEnabled = !isGIF
+    }
+
+    @objc private func toggleLock() {
+        updateLockButton()
+        if lockButton.state == .on { matchHeightToWidth() }
+    }
+
+    private func updateLockButton() {
+        let locked = lockButton.state == .on
+        lockButton.image = NSImage(systemSymbolName: locked ? "lock.fill" : "lock.open",
+                                   accessibilityDescription: locked ? "Proportions locked" : "Proportions unlocked")
+        lockButton.toolTip = locked ? L10n.tr("Proportions locked — click to set width and height separately", "已锁定比例——点击后可分别设置宽高")
+                                    : L10n.tr("Proportions unlocked — click to lock", "未锁定比例——点击锁定")
+    }
+
+    private func matchHeightToWidth() {
+        heightField.integerValue = RecordingExportPolicy.lockedSide(
+            for: widthField.integerValue, sourceSide: nativeSize.width, sourceOther: nativeSize.height)
+    }
+
     @objc private func scaleChanged() {
+        sizeEdited = true
         let pct: CGFloat
         switch scalePopup.indexOfSelectedItem {
         case 1: pct = 0.75
@@ -241,10 +307,7 @@ final class ExportEditorWindowController: NSWindowController {
     }
 
     @objc private func formatChanged() {
-        // GIF tends to want a lower default fps; nudge the field if it is high.
-        if formats[formatPopup.indexOfSelectedItem].format == .gif, fpsField.integerValue > 20 {
-            fpsField.integerValue = 15
-        }
+        applyFormatDefaults()
     }
 
     @objc private func toggleMute() {
@@ -306,7 +369,8 @@ final class ExportEditorWindowController: NSWindowController {
             renderSize: CGSize(width: width, height: height),
             fps: fps,
             format: entry.format,
-            codec: entry.codec)
+            codec: entry.codec,
+            includesAudio: !player.isMuted)
 
         setBusy(true, message: L10n.tr("Converting…", "转换中…"))
         // GIF has no fractional progress; spin without a percentage there.
@@ -335,10 +399,17 @@ final class ExportEditorWindowController: NSWindowController {
         }
     }
 
+    /// Hands over the recording itself: instant and without quality loss.
+    @objc private func saveOriginal() {
+        player.pause()
+        saveToFile(sourceURL, ext: sourceURL.pathExtension)
+    }
+
     private func setBusy(_ busy: Bool, message: String) {
         isConverting = busy
         window?.standardWindowButton(.closeButton)?.isEnabled = !busy
         convertButton.isEnabled = !busy
+        saveOriginalButton.isEnabled = !busy
         formatPopup.isEnabled = !busy
         destinationPopup.isEnabled = !busy
         statusLabel.stringValue = message
@@ -393,7 +464,7 @@ final class ExportEditorWindowController: NSWindowController {
 
     private func showError(_ error: Error) {
         let alert = NSAlert(error: error)
-        alert.runModal()
+        if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 }
 
@@ -417,6 +488,28 @@ enum RecordingExportDestination {
             }
         }
         throw CocoaError(.fileWriteFileExists)
+    }
+}
+
+// MARK: - NSTextFieldDelegate
+
+extension ExportEditorWindowController: NSTextFieldDelegate {
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField else { return }
+        if field === fpsField { fpsEdited = true; return }
+        sizeEdited = true
+        scalePopup.selectItem(at: -1)
+        // The field's own value updates only when editing ends.
+        guard lockButton.state == .on,
+              let text = (notification.userInfo?["NSFieldEditor"] as? NSText)?.string,
+              let side = Int(text), side > 0 else { return }
+        if field === widthField {
+            heightField.integerValue = RecordingExportPolicy.lockedSide(
+                for: side, sourceSide: nativeSize.width, sourceOther: nativeSize.height)
+        } else {
+            widthField.integerValue = RecordingExportPolicy.lockedSide(
+                for: side, sourceSide: nativeSize.height, sourceOther: nativeSize.width)
+        }
     }
 }
 

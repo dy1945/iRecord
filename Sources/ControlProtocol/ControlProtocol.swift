@@ -136,6 +136,20 @@ public enum RecordingExportPolicy {
         return even(CGSize(width: size.width * scale, height: size.height * scale))
     }
 
+    /// What the editor proposes for a recording. GIFs grow quickly with size
+    /// and frame rate, so they start smaller; videos keep the recording's own.
+    public static func editorDefaults(isGIF: Bool, sourceSize: CGSize, sourceFPS: Int) -> (size: CGSize, fps: Int) {
+        guard isGIF else { return (even(sourceSize), max(1, sourceFPS)) }
+        return (fittedSize(sourceSize, maxEdge: 1024), min(15, max(1, sourceFPS)))
+    }
+
+    /// The other side of a size whose aspect ratio is locked to `source`
+    /// (`side` and `sourceSide` are the edited side), as an even pixel count.
+    public static func lockedSide(for side: Int, sourceSide: CGFloat, sourceOther: CGFloat) -> Int {
+        guard side > 0, sourceSide > 0 else { return 2 }
+        return max(2, Int((CGFloat(side) * sourceOther / sourceSide / 2).rounded()) * 2)
+    }
+
     private static func even(_ size: CGSize) -> CGSize {
         CGSize(width: max(2, floor(size.width / 2) * 2),
                height: max(2, floor(size.height / 2) * 2))

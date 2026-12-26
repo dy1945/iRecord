@@ -32,3 +32,6 @@ jobs:
           APP=build/iRecord.app/Contents/MacOS/iRecord
           "$APP" --pausetest
           "$APP" --interrupttest
+          "$APP" --exporttest mp4
+          "$APP" --exporttest mp4 mute
+          "$APP" --exporttest gif

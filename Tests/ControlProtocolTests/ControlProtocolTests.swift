@@ -85,6 +85,28 @@ final class ControlProtocolTests: XCTestCase {
         wait(for: [done], timeout: 5)
     }
 
+    func testEditorDefaults() {
+        let source = CGSize(width: 3456, height: 2234)
+        let gif = RecordingExportPolicy.editorDefaults(isGIF: true, sourceSize: source, sourceFPS: 60)
+        XCTAssertEqual(gif.size, CGSize(width: 1024, height: 660))
+        XCTAssertEqual(gif.fps, 15)
+        let video = RecordingExportPolicy.editorDefaults(isGIF: false, sourceSize: source, sourceFPS: 60)
+        XCTAssertEqual(video.size, source)
+        XCTAssertEqual(video.fps, 60)
+        // A small, slow recording isn't scaled up or sped up.
+        let small = RecordingExportPolicy.editorDefaults(isGIF: true, sourceSize: CGSize(width: 400, height: 300), sourceFPS: 10)
+        XCTAssertEqual(small.size, CGSize(width: 400, height: 300))
+        XCTAssertEqual(small.fps, 10)
+    }
+
+    func testLockedSideKeepsAspectRatio() {
+        XCTAssertEqual(RecordingExportPolicy.lockedSide(for: 960, sourceSide: 1920, sourceOther: 1080), 540)
+        XCTAssertEqual(RecordingExportPolicy.lockedSide(for: 540, sourceSide: 1080, sourceOther: 1920), 960)
+        XCTAssertEqual(RecordingExportPolicy.lockedSide(for: 101, sourceSide: 1920, sourceOther: 1080) % 2, 0)
+        XCTAssertEqual(RecordingExportPolicy.lockedSide(for: 1, sourceSide: 1920, sourceOther: 1080), 2)
+        XCTAssertEqual(RecordingExportPolicy.lockedSide(for: 0, sourceSide: 1920, sourceOther: 1080), 2)
+    }
+
     func testMalformedAndDisconnectedPeer() throws {
         for payload in ["{bad json}", ""] {
             var pair: [Int32] = [-1, -1]
