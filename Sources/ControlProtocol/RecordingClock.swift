@@ -14,7 +14,7 @@ public struct RecordingClock: Sendable {
 
     public var isPaused: Bool { pauseBegan != nil }
 
-    /// The first video frame arrived: time zero. Pauses before it don't count.
+    /// `now` is when the first video frame was captured: time zero. Pauses before it don't count.
     public mutating func start(at now: Double) {
         anchor = now
         pausedTotal = 0

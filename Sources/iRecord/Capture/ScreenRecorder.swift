@@ -103,6 +103,8 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
     private var frameDuration = CMTime.invalid
     private var framesWritten = 0
     private var firstFramePTS: CMTime?
+    /// Seconds between capture and delivery of the first frame (self-test output).
+    private(set) var firstFrameLatency = 0.0
 
     // MARK: - Public API
 
@@ -373,13 +375,21 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
 
         // Stop the cadence timer and flush the frames still due up to now, so
         // the file's duration matches the wall-clock recording length.
-        let captured = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            sampleQueue.async { [self] in
-                cfrTimer?.cancel()
-                cfrTimer = nil
-                appendDueFrames()
-                cont.resume(returning: framesWritten > 0)
+        // The encoder may be busy, so give it up to a second to take them all.
+        let end = Self.now()
+        var captured = false
+        for _ in 0..<100 {
+            let (flushed, any) = await withCheckedContinuation { (cont: CheckedContinuation<(Bool, Bool), Never>) in
+                sampleQueue.async { [self] in
+                    cfrTimer?.cancel()
+                    cfrTimer = nil
+                    let flushed = appendDueFrames(until: end)
+                    cont.resume(returning: (flushed, framesWritten > 0))
+                }
             }
+            captured = any
+            if flushed { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
         }
 
         guard let writer, let url = outputURL, let config = configuration else {
@@ -528,8 +538,11 @@ extension ScreenRecorder: SCStreamOutput {
             writer.startSession(atSourceTime: pts)
             sessionStarted = true
             firstFramePTS = pts
+            // Zero is when the frame was captured, not when it got here: audio is
+            // placed by capture time too, and the first frame can be slow to arrive.
+            firstFrameLatency = Self.now() - pts.seconds
             stateLock.lock()
-            clock.start(at: Self.now())
+            clock.start(at: pts.seconds)
             stateLock.unlock()
             startCFRTimer()
         }
@@ -554,29 +567,32 @@ extension ScreenRecorder: SCStreamOutput {
     /// Appends as many frames as wall-clock time says are due. The video PTS
     /// is synthetic (firstPTS + n × frameDuration), so output is strict CFR
     /// and stays locked to real time regardless of capture jitter or drops.
-    private func appendDueFrames() {
+    /// Returns false when frames are still due because the encoder is busy.
+    @discardableResult
+    private func appendDueFrames(until end: Double? = nil) -> Bool {
         guard sessionStarted, let videoInput, let adaptor = pixelAdaptor,
-              let config = configuration, let firstFramePTS else { return }
+              let config = configuration, let firstFramePTS else { return true }
         if let writer, writer.status == .failed {
             interrupt(writer.error ?? RecorderError.writerSetupFailed("unknown"))
-            return
+            return true
         }
         stateLock.lock()
-        let elapsed = clock.elapsed(at: Self.now())
+        let elapsed = clock.elapsed(at: end ?? Self.now())
         stateLock.unlock()
 
         let targetCount = Int(elapsed * Double(config.fps))
         while framesWritten < targetCount {
             guard videoInput.isReadyForMoreMediaData,
                   let buffer = latestVideoFrame,
-                  let pixelBuffer = CMSampleBufferGetImageBuffer(buffer) else { return }
+                  let pixelBuffer = CMSampleBufferGetImageBuffer(buffer) else { return false }
             let pts = CMTimeAdd(firstFramePTS, CMTimeMultiply(frameDuration, multiplier: Int32(framesWritten)))
             if adaptor.append(pixelBuffer, withPresentationTime: pts) {
                 framesWritten += 1
             } else {
-                return
+                return false
             }
         }
+        return true
     }
 
     private func append(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput?) {

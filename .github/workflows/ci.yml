@@ -28,7 +28,6 @@ jobs:
           "$APP" --stitchtest
           "$APP" --selectiontest
       - name: Recording self-tests
-        continue-on-error: true
         run: |
           APP=build/iRecord.app/Contents/MacOS/iRecord
           "$APP" --pausetest

@@ -1308,9 +1308,9 @@ enum SelfTest {
                         guard let track = try await asset.loadTracks(withMediaType: type).first else { continue }
                         ends.append(try await track.load(.timeRange).end.seconds)
                     }
-                    print("\(tag) video/audio end at \(ends) s")
+                    print("\(tag) video/audio end at \(ends) s, first frame took \(runner.recorder.firstFrameLatency) s")
                     // About 4 s recorded; a pause that leaked in would make it 7.
-                    let ok = ends.count == 2 && ends.allSatisfy { $0 > 2 && $0 < 5.5 } && abs(ends[0] - ends[1]) < 0.5
+                    let ok = ends.count == 2 && ends.allSatisfy { $0 > 2 && $0 < 5.5 } && abs(ends[0] - ends[1]) < 0.2
                     print("\(tag) \(ok ? "PASS" : "FAIL")"); exit(ok ? 0 : 6)
                 } catch { print("\(tag) FAIL: \(error.localizedDescription)"); exit(6) }
             }
