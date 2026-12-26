@@ -84,8 +84,8 @@ struct RecordingConfiguration {
 
     /// Capture system (application) audio. Requires macOS 13+.
     var captureSystemAudio: Bool = false
-    /// Capture the default microphone. Uses the macOS 15 SCStream microphone path
-    /// when available, otherwise falls back to an AVCaptureSession mic feed.
+    /// Capture the default microphone. Requires macOS 15+ (see
+    /// `PermissionsManager.supportsMicrophoneCapture`).
     var captureMicrophone: Bool = false
 
     /// Show the mouse cursor in the recording.

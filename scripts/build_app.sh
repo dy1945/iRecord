@@ -53,11 +53,13 @@ if [[ "$SIGN_IDENTITY" == "-" ]]; then
 else
     echo "==> Code signing with $SIGN_IDENTITY…"
 fi
-codesign --force --deep --sign "$SIGN_IDENTITY" \
-    --identifier "$BUNDLE_ID" \
-    --options runtime \
-    "$APP_DIR" 2>/dev/null || \
-codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP_DIR"
+# Nested code first, then the app. The hardened runtime blocks the microphone
+# unless the app itself carries the audio-input entitlement.
+codesign --force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID.cli" \
+    --options runtime "$APP_DIR/Contents/Helpers/irecord"
+codesign --force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" \
+    --options runtime --entitlements "$ROOT/Resources/iRecord.entitlements" \
+    "$APP_DIR"
 
 echo "==> Done: $APP_DIR"
 

@@ -36,6 +36,13 @@ enum PermissionsManager {
 
     // MARK: Microphone
 
+    /// Microphone recording uses ScreenCaptureKit's microphone output, which
+    /// needs macOS 15.
+    static var supportsMicrophoneCapture: Bool {
+        if #available(macOS 15.0, *) { return true }
+        return false
+    }
+
     static func microphoneAuthorizationStatus() -> AVAuthorizationStatus {
         AVCaptureDevice.authorizationStatus(for: .audio)
     }

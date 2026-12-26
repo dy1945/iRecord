@@ -270,10 +270,7 @@ private struct SettingsRootView: View {
                 switchRow("mic", L10n.tr("Microphone", "麦克风"),
                           binding: Binding(
                             get: { controller.captureMicrophone },
-                            set: { on in
-                                if on { Task { _ = await PermissionsManager.requestMicrophonePermission() } }
-                                controller.captureMicrophone = on
-                            }))
+                            set: { AppCoordinator.shared.setMicrophoneEnabled($0) }))
             }
 
             footnote(L10n.tr("These options apply to the next recording.",
@@ -351,8 +348,8 @@ private struct SettingsRootView: View {
                 .opacity(controller.screenshotAlsoSaves ? 1 : 0.45)
                 separator
                 labeledRow(L10n.tr("Naming", "文件命名")) {
-                    textFieldLike(L10n.tr("iRecord_screeenshots_(Date)_(Random)",
-                                          "iRecord_screeenshots_（日期）_（随机数）"))
+                    textFieldLike(L10n.tr("iRecord_screenshots_(Date)_(Random)",
+                                          "iRecord_screenshots_（日期）_（随机数）"))
                     Text(shotPreviewBase + "." + controller.screenshotImageFormat.fileExtension)
                         .font(.system(size: 10))
                         .foregroundColor(theme.textTertiary)
@@ -460,8 +457,8 @@ private struct SettingsRootView: View {
                 ShortcutRow(theme: theme, action: .screenshotArea,
                             manager: manager, recorder: recorder, conflict: areaShotConflict,
                             hint: areaShotConflict
-                                ? L10n.tr("Conflicts with Finder's Get Info (⌘E); ⌥⌘E is suggested.",
-                                          "与「访达·显示简介」冲突，建议改为 ⌥⌘E")
+                                ? L10n.tr("Conflicts with Finder's Eject (⌘E); ⌥⌘E is suggested.",
+                                          "与「访达·推出」冲突，建议改为 ⌥⌘E")
                                 : nil)
                 separator
                 ShortcutRow(theme: theme, action: .screenshotScrolling,

@@ -14,16 +14,21 @@ final class AutomationController {
     private var captureWindowSizePoints: CGSize?
     private var busy = false
     private var ownsCapture = false
+    var isCapturing: Bool { ownsCapture }
     func releaseCapture() { ownsCapture = false }
     private var lastExport: ControlReply?
     private var lockFD: Int32 = -1
     private var listener: Int32 = -1
+    /// False when another iRecord process already runs: unsaved recordings may
+    /// belong to it.
+    private(set) var isPrimaryInstance = false
 
     func startServer() {
         do {
             try ControlSocket.prepareDirectory()
             lockFD = Darwin.open(ControlSocket.directory + "/server.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
             guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { return }
+            isPrimaryInstance = true
             listener = socket(AF_UNIX, SOCK_STREAM, 0)
             guard listener >= 0 else { throw ControlSocket.failure() }
             unlink(ControlSocket.path)

@@ -306,12 +306,12 @@ enum ScreenshotFileIO {
         }
     }
 
-    /// `iRecord_screeenshots_<yyyyMMdd_HHmmss>_<random hex>` (prefix per spec).
+    /// `iRecord_screenshots_<yyyyMMdd_HHmmss>_<random hex>`.
     nonisolated static func autoSaveName() -> String {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd_HHmmss"
         let rand = String(format: "%04x", Int.random(in: 0...0xFFFF))
-        return "iRecord_screeenshots_\(f.string(from: Date()))_\(rand)"
+        return "iRecord_screenshots_\(f.string(from: Date()))_\(rand)"
     }
 
     /// Encodes the image in the given format (JPEG at quality 0.9).

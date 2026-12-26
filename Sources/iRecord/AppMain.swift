@@ -20,6 +20,12 @@ struct iRecordMain {
             SelfTest.run(arguments: rest)
         }
 
+        // Headless reliability checks: `iRecord --pausetest` (audio and video stay
+        // aligned after a pause) and `--interrupttest` (a capture that ends by
+        // itself still leaves a playable file).
+        if CommandLine.arguments.contains("--pausetest") { SelfTest.runReliability(interrupting: false) }
+        if CommandLine.arguments.contains("--interrupttest") { SelfTest.runReliability(interrupting: true) }
+
         // Headless export-pipeline check: `iRecord --exporttest [mp4|hevc|mov|gif]`
         if let idx = CommandLine.arguments.firstIndex(of: "--exporttest") {
             let rest = Array(CommandLine.arguments[(idx + 1)...])
@@ -155,7 +161,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Touch the coordinator so its onFinished hook is wired up.
         _ = AppCoordinator.shared
         AutomationController.shared.startServer()
+        AppCoordinator.shared.recoverUnsavedRecordings()
         setupGlobalShortcuts()
+    }
+
+    /// Quitting mid-recording must not cost the recording: ask, then finish the
+    /// file before letting the app go.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let controller = RecordingController.shared
+        guard controller.isRecording else { return .terminateNow }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = L10n.tr("A recording is in progress", "正在录制")
+        alert.informativeText = L10n.tr("Save & Quit stops recording and saves the original video to your recording folder.",
+                                        "「保存并退出」会停止录制，并把原始视频保存到录制目录。")
+        alert.addButton(withTitle: L10n.tr("Save & Quit", "保存并退出"))
+        alert.addButton(withTitle: L10n.tr("Keep Recording", "继续录制"))
+        alert.addButton(withTitle: L10n.tr("Discard & Quit", "放弃并退出"))
+        let choice = alert.runModal()
+        guard choice != .alertSecondButtonReturn else { return .terminateCancel }
+        guard controller.isRecording else { return .terminateNow }
+        controller.finishForQuit(discard: choice == .alertThirdButtonReturn) {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     /// Closes the status-item popover immediately (no animation) so it does
